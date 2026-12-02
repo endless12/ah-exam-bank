@@ -185,7 +185,7 @@ label.ck{display:flex;gap:8px;align-items:center;font-size:14px;cursor:pointer}
 <div id="toast"></div>
 <script>
 /* ================= 题库（内置，支持导入更新包） ================= */
-const BANK_VERSION = "v1.13.0（2026-12-01）";
+const BANK_VERSION = "v1.15.0（2026-12-02）";
 const QUESTIONS = [
 
 /* —— 省情（AH001-066 基础+精选；AH067-116 省情扩容 v1.5：2025数据/十四五收官/三条高铁/十五五/党代会） —— */
@@ -1770,8 +1770,8 @@ const CATS = [
   {id:"yy", name:"言语成语", icon:"🔤", desc:"高频成语词语全量 · 释义 · 辨析 · 语境"},
   {id:"zt", name:"真题实战", icon:"🎯", desc:"常识真题 · 近5年省考国考行测真题 · 原题原解"}
 ];
-const imgOrEsc = t => /^(data:image|https?:\/\/)/i.test(t) ? '<img class="optimg" src="' + t + '" alt="选项图形">' : esc(t);
-const qimgHtml = q => (q && q.img && /^(data:image|https?:\/\/)/i.test(q.img) ? '<img class="qimg" src="' + q.img + '" alt="题干图形">' : "");
+const imgOrEsc = t => /^(data:image|https?:\/\/)/i.test(t) ? '<img class="optimg" src="' + t + '" alt="选项图形" loading="lazy">' : esc(t);
+const qimgHtml = q => (q && q.img && /^(data:image|https?:\/\/)/i.test(q.img) ? '<img class="qimg" src="' + q.img + '" alt="题干图形" loading="lazy">' : "");
 const catName = c => (CATS.find(x=>x.id===c)||{}).name || "未分类";
 
 /* ================= 状态持久化 ================= */
@@ -1910,6 +1910,48 @@ setInterval(()=>{
   if(c.pending && navigator.onLine!==false && c.enabled && c.pat && !_syncing) cloudSync("auto");
 }, 60000);
 
+function mergeProgressPack(pr){
+  Object.keys(pr.records||{}).forEach(id=>{ const r=pr.records[id]; if(!S.records[id]||(r.ts&&S.records[id].ts&&r.ts>S.records[id].ts)) S.records[id]=r; });
+  Object.keys(pr.srs||{}).forEach(id=>{ const r=pr.srs[id]; if(!S.srs[id]||(r.ts&&S.srs[id].ts&&r.ts>S.srs[id].ts)) S.srs[id]=r; });
+  (pr.wrong||[]).forEach(id=>{ if(!S.wrong.includes(id)) S.wrong.push(id); });
+  (pr.fav||[]).forEach(id=>{ if(!S.fav.includes(id)) S.fav.push(id); });
+  (pr.mastered||[]).forEach(id=>{ if(!S.mastered.includes(id)) S.mastered.push(id); });
+  Object.assign(S.daily, pr.daily||{});
+  (pr.exams||[]).forEach(x=>{ if(!S.exams.some(e=>e.ts===x.ts&&e.score===x.score)) S.exams.push(x); });
+  Object.assign(S.badges, pr.badges||{});
+  if(pr.goals&&pr.goals.dailyTarget) S.goals=Object.assign(S.goals,pr.goals);
+  if(pr.mem){ S.mem=S.mem||{rr:0,rw:0}; S.mem.rr=(S.mem.rr||0)+(pr.mem.rr||0); S.mem.rw=(S.mem.rw||0)+(pr.mem.rw||0); }
+  save();
+}
+async function syncProgress(manual){
+  const r=S.settings.repo||{};
+  const sources=[];
+  if(location.protocol.indexOf("http")===0) sources.push({url:"progress.json",label:"同源"});
+  if(r.user&&r.repo){
+    const br=r.branch||"main";
+    sources.push({url:"https://fastly.jsdelivr.net/gh/"+r.user+"/"+r.repo+"@"+br+"/progress.json",label:"jsdelivr(fastly)"});
+    sources.push({url:"https://cdn.jsdelivr.net/gh/"+r.user+"/"+r.repo+"@"+br+"/progress.json",label:"jsdelivr"});
+    sources.push({url:"https://raw.githubusercontent.com/"+r.user+"/"+r.repo+"/"+br+"/progress.json",label:"GitHub raw"});
+  }
+  if(r.giteeUser&&r.repo) sources.push({url:"https://gitee.com/"+r.giteeUser+"/"+r.repo+"/raw/"+(r.branch||"main")+"/progress.json",label:"Gitee raw"});
+  if(!sources.length) return {ok:false,msg:"未配置数据源"};
+  const ps=S.settings.progressSync||{};
+  if(!manual&&ps.at&&Date.now()-ps.at<60000) return {ok:false,msg:"刚刚拉取过，稍后再试"};
+  for(const s of sources){
+    try{
+      const ctl=new AbortController(); const tm=setTimeout(()=>ctl.abort(),6000);
+      const res=await fetch(s.url,{cache:"no-store",signal:ctl.signal}); clearTimeout(tm);
+      if(!res.ok) continue;
+      const pack=JSON.parse(await res.text());
+      if(!pack||pack.type!=="wtt-progress"||!pack.progress) continue;
+      mergeProgressPack(pack.progress);
+      S.settings.progressSync={at:Date.now(),source:s.label};
+      save();
+      return {ok:true,n:Object.keys(pack.progress.records||{}).length,source:s.label};
+    }catch(e){ /* 试下一个源 */ }
+  }
+  return {ok:false,msg:"所有云端源均不可达"};
+}
 const allQuestions = () => {
   const over = {}; S.custom.forEach(q=>over[q.id]=q);
   return QUESTIONS.map(q=>over[q.id]||q).concat(S.custom.filter(q=>!QUESTIONS.some(b=>b.id===q.id)));
@@ -2040,11 +2082,13 @@ const diff = d => d>=3?"★★★":d==2?"★★":"★";
 const optLetter = i => "ABCDE"[i]||"?";
 
 /* ================= 首页 ================= */
+let _statsCache=null;
 function renderHome(){
   const qs = allQuestions();
   const tot = qs.length;
   let doneN=0, rN=0, wN=0;
-  qs.forEach(q=>{ const rec=S.records[q.id]; if(rec){ doneN++; rN+=rec.r; wN+=rec.w; } });
+  if(_statsCache&&_statsCache.tot===tot&&_statsCache.updated===S.updated){ doneN=_statsCache.doneN; rN=_statsCache.rN; wN=_statsCache.wN; }
+  else{ qs.forEach(q=>{ const rec=S.records[q.id]; if(rec){ doneN++; rN+=rec.r; wN+=rec.w; } }); _statsCache={tot,doneN,rN,wN,updated:S.updated}; }
   const acc = (rN+wN)? Math.round(rN/(rN+wN)*100) : 0;
   const dueN = dueList().length;
   const masterN = srsCounts().mastered; // 含⚡标记掌握的题
@@ -2797,12 +2841,14 @@ function renderBank(){
     if(which==="backup") body.innerHTML=`
     <div class="card">
       <b>💾 学习数据备份 / 恢复</b>
-      <p class="muted" style="margin:8px 0 12px">备份含：答题统计、错题本、收藏、每日打卡、测验历史、导入的题目。换电脑 / 换浏览器 / 清理缓存前建议先导出。</p>
+      <p class="muted" style="margin:8px 0 12px">完整备份含：答题统计、错题本、收藏、每日打卡、测验历史、导入的题目；进度包不含题目库、更轻量，适合跨设备迁移学习进度。换电脑 / 换浏览器 / 清理缓存前建议先导出；云端实时同步（GitHub Gist）请用顶部「云端」页。</p>
       <div style="display:flex;gap:10px;flex-wrap:wrap">
-        <button class="btn" id="bkExp">导出备份</button>
-        <button class="btn ghost" id="bkImp">导入备份（覆盖当前数据）</button>
+        <button class="btn" id="bkExp">导出完整备份</button>
+        <button class="btn ghost" id="bkExpProg">导出进度包</button>
+        <button class="btn ghost" id="bkImp">导入备份 / 进度包</button>
         <input type="file" id="bkFile" accept=".json" style="display:none">
       </div>
+      <p class="muted" id="bkLast" style="margin-top:10px"></p>
     </div>`, bindBackup();
   }
   function bindBankInfo(){
@@ -2821,31 +2867,39 @@ function renderBank(){
       localStorage.removeItem(LS_KEY); S=defaultState(); toast("已恢复出厂"); go("home"); });
   }
   function bindBrowse(){
+    let bPage=1; const BPageSize=80;
     const renderList=()=>{
       const k=$("#bsKey").value.trim().toLowerCase(), c=$("#bsCat").value;
       const list=qs.filter(q=>(!c||q.c===c)&&(!k||q.q.toLowerCase().includes(k)||(q.e||"").toLowerCase().includes(k)));
       $("#bsCnt").textContent=`共 ${list.length} 题`;
-      $("#bList").innerHTML=list.map(q=>`<div class="qrow" data-id="${q.id}">
+      const shown=list.slice(0,bPage*BPageSize);
+      const rowsHtml=shown.map(q=>`<div class="qrow" data-id="${q.id}">
         <div class="qt"><span class="tag">${catName(q.c)}</span><span class="tag gold">${q.id}</span>${esc(q.q)}</div>
         <div class="qm">答案 ${optLetter(q.a)} · 难度 ${diff(q.d)} · ${q.s?esc(q.s):"高频考点"}　<span class="muted">点击展开</span></div>
         <div class="qa">${qimgHtml(q)}<b>答案：${optLetter(q.a)}. ${imgOrEsc(q.o[q.a])}</b><br>${esc(q.e||"（暂无解析）")}${q.oe?`<div style="margin-top:8px">${q.o.map((x,k)=>`<div class="oel"><b>${optLetter(k)} ${imgOrEsc(x)}</b>：${esc(q.oe[k]||"—")}</div>`).join("")}</div>`:""}</div>
       </div>`).join("")||'<p class="muted">无匹配题目</p>';
+      $("#bList").innerHTML=rowsHtml+(list.length>BPageSize?`<div style="text-align:center;margin:14px"><button class="btn ghost" id="bMore">加载更多（还有 ${list.length-bPage*BPageSize} 题）</button></div>`:"");
       $("#bList").querySelectorAll(".qrow").forEach(r=>r.onclick=()=>r.classList.toggle("open"));
+      const more=$("#bMore"); if(more) more.onclick=()=>{ bPage++; renderList(); };
     };
-    $("#bsKey").oninput=renderList; $("#bsCat").onchange=renderList; renderList();
+    $("#bsKey").oninput=()=>{ bPage=1; renderList(); }; $("#bsCat").onchange=()=>{ bPage=1; renderList(); }; renderList();
   }
   function bindBackup(){
-    $("#bkExp").onclick=()=>download("吾日三省-学习备份-"+todayKey()+".json", JSON.stringify({type:"wtt-backup", version:BANK_VERSION, state:S},null,2));
+    const stamp=()=>{ S.settings._lastBackup=Date.now(); persistLocal(); };
+    const showLast=()=>{ const el=$("#bkLast"); if(el) el.textContent = S.settings._lastBackup ? "上次备份："+new Date(S.settings._lastBackup).toLocaleString("zh-CN",{hour12:false}) : "尚未备份，建议定期导出"; };
+    $("#bkExp").onclick=()=>{ download("吾日三省-学习备份-"+todayKey()+".json", JSON.stringify({type:"wtt-backup", version:BANK_VERSION, exported:new Date().toISOString(), state:S},null,2)); stamp(); showLast(); };
+    $("#bkExpProg").onclick=()=>{ download("吾日三省-进度包-"+todayKey()+".json", JSON.stringify({type:"wtt-progress", version:BANK_VERSION, exported:new Date().toISOString(), progress:{records:S.records,srs:S.srs,wrong:S.wrong,fav:S.fav,mastered:S.mastered,daily:S.daily,exams:S.exams,goals:S.goals,badges:S.badges,mem:S.mem}},null,2)); stamp(); showLast(); };
     $("#bkImp").onclick=()=>$("#bkFile").click();
     $("#bkFile").onchange=e=>{ const f=e.target.files[0]; if(!f)return;
       const rd=new FileReader();
       rd.onload=()=>{ try{
           const p=JSON.parse(rd.result);
-          if(p.type!=="wtt-backup"||!p.state) throw 0;
-          confirmBox("导入备份？","将覆盖当前全部学习数据（含导入题目）。确定继续？",()=>{
-            S=Object.assign(defaultState(),p.state); save(); toast("备份已恢复"); go("home"); });
+          if(p.type==="wtt-backup"&&p.state){ confirmBox("导入完整备份？","将覆盖当前全部学习数据（含导入题目）。确定继续？",()=>{ S=Object.assign(defaultState(),p.state); save(); toast("备份已恢复"); go("home"); }); }
+          else if(p.type==="wtt-progress"&&p.progress){ confirmBox("导入进度包？","将按题目 id 合并学习进度（答题记录、错题、收藏、打卡等），不改动题目库。确定继续？",()=>{ mergeProgressPack(p.progress); toast("进度已合并"); go("home"); }); }
+          else throw 0;
         }catch(err){ toast("文件格式不正确，导入失败"); } };
       rd.readAsText(f,"utf-8"); e.target.value=""; };
+    showLast();
   }
   show("info");
 }
@@ -2929,6 +2983,15 @@ function renderCloud(){
     </div>
   </div>
   <div class="card">
+    <b>📦 学习进度云存档（progress.json · 半自动）</b>
+    <p class="muted" style="margin:8px 0 10px">进度文件与 bank.json 放在<b>同一仓库根目录</b>。打开应用自动拉取并按题目 id 合并（不丢数据）；写回只需把导出的 progress.json 上传到仓库（与 bank.json 上传同一流程，几秒钟）。无需令牌、永不过期。</p>
+    <p class="muted" id="psStatus" style="margin:6px 0">${S.settings.progressSync?("上次拉取："+new Date(S.settings.progressSync.at).toLocaleString("zh-CN",{hour12:false})+" · 来源 "+esc(S.settings.progressSync.source)):"尚未拉取过云端进度（上传 progress.json 后打开应用即自动合并）"}</p>
+    <div style="display:flex;gap:10px;flex-wrap:wrap">
+      <button class="btn" id="psNow">立即拉取进度</button>
+      <button class="btn ghost" id="psExp">生成上传文件（progress.json）</button>
+    </div>
+  </div>
+  <div class="card">
     <b>⚙ 数据源配置（填一次即可）</b>
     <div class="grid2" style="margin-top:10px">
       <div><p class="muted" style="margin-bottom:6px">GitHub 用户名</p><input type="text" id="rUser" placeholder="例如 zhangsan" value="${esc(r.user||"")}"></div>
@@ -2954,6 +3017,8 @@ function renderCloud(){
     </ol>
     <p class="muted" style="margin-top:10px">github.com 打不开时的备选：同一套 index.html + bank.json 可原样上传到 Gitee 仓库（用「Gitee 用户名」兜底同步）；或把更新包 JSON 放到任意支持跨域的地址，填入「自定义 JSON 地址」。</p>
   </div>`;
+  $("#psNow").onclick=async()=>{ $("#psNow").textContent="拉取中…"; const res=await syncProgress(true); toast(res.ok?`✓ 云端进度已合并（${res.source}）`:`✗ ${res.msg||"拉取失败"}`); renderCloud(); };
+  $("#psExp").onclick=()=>download("progress.json", JSON.stringify({type:"wtt-progress", version:BANK_VERSION, exported:new Date().toISOString(), progress:{records:S.records,srs:S.srs,wrong:S.wrong,fav:S.fav,mastered:S.mastered,daily:S.daily,exams:S.exams,goals:S.goals,badges:S.badges,mem:S.mem}},null,2));
   $("#syNow").onclick=async()=>{ $("#syNow").textContent="同步中…"; const res=await syncBank(true);
     toast(res.ok?`✓ 同步成功：${res.version} · ${res.n} 题 · 来源 ${res.source}`:`✗ 同步失败：${res.msg}`);
     renderCloud(); };
@@ -3107,6 +3172,8 @@ if("serviceWorker" in navigator && (location.protocol==="https:"||location.hostn
     if(r.user||r.giteeUser||r.custom||location.protocol.indexOf("http")===0){
       const res=await syncBank(false);
       if(res.ok&&!res.same) toast("☁ 题库已同步："+res.version);
+      const pr=await syncProgress(false);
+      if(pr.ok) toast("☁ 云端进度已合并："+pr.source);
     }
   })();
 })();
