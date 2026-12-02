@@ -185,7 +185,7 @@ label.ck{display:flex;gap:8px;align-items:center;font-size:14px;cursor:pointer}
 <div id="toast"></div>
 <script>
 /* ================= 题库（内置，支持导入更新包） ================= */
-const BANK_VERSION = "v1.16.0（2026-12-02）";
+const BANK_VERSION = "v1.17.0（2026-12-02）";
 const QUESTIONS = [
 
 /* —— 省情（AH001-066 基础+精选；AH067-116 省情扩容 v1.5：2025数据/十四五收官/三条高铁/十五五/党代会） —— */
@@ -2991,10 +2991,11 @@ function renderCloud(){
   </div>
   <div class="card">
     <b>📦 学习进度云存档（progress.json · 半自动）</b>
-    <p class="muted" style="margin:8px 0 10px">进度文件与 bank.json 放在<b>同一仓库根目录</b>。打开应用自动拉取并按题目 id 合并（不丢数据）；写回只需把导出的 progress.json 上传到仓库（与 bank.json 上传同一流程，几秒钟）。无需令牌、永不过期。</p>
-    <p class="muted" id="psStatus" style="margin:6px 0">${S.settings.progressSync?("上次拉取："+new Date(S.settings.progressSync.at).toLocaleString("zh-CN",{hour12:false})+" · 来源 "+esc(S.settings.progressSync.source)):"尚未拉取过云端进度（上传 progress.json 后打开应用即自动合并）"}</p>
+    <p class="muted" style="margin:8px 0 10px">进度文件与 bank.json 放在<b>同一仓库根目录</b>。打开应用自动拉取并按题目 id 合并且不丢数据；写回两种方式：①<b>一键上传</b>（填一次 PAT 后点按钮直接进仓库）；②生成上传文件手动拖拽。进度以仓库为唯一源，手机/电脑互通。</p>
+    <p class="muted" id="psStatus" style="margin:6px 0">${S.settings.progressSync?("上次拉取："+new Date(S.settings.progressSync.at).toLocaleString("zh-CN",{hour12:false})+" ﾷ 来源 "+esc(S.settings.progressSync.source)):"尚未拉取过云端进度（上传 progress.json 后打开应用即自动合并）"}</p>
     <div style="display:flex;gap:10px;flex-wrap:wrap">
       <button class="btn" id="psNow">立即拉取进度</button>
+      <button class="btn" id="psUp">一键上传到 GitHub</button>
       <button class="btn ghost" id="psExp">生成上传文件（progress.json）</button>
     </div>
   </div>
@@ -3026,6 +3027,27 @@ function renderCloud(){
   </div>`;
   $("#psNow").onclick=async()=>{ $("#psNow").textContent="拉取中…"; const res=await syncProgress(true); toast(res.ok?`✓ 云端进度已合并（${res.source}）`:`✗ ${res.msg||"拉取失败"}`); renderCloud(); };
   $("#psExp").onclick=()=>download("progress.json", JSON.stringify({type:"wtt-progress", version:BANK_VERSION, exported:new Date().toISOString(), progress:{records:S.records,srs:S.srs,wrong:S.wrong,fav:S.fav,mastered:S.mastered,daily:S.daily,exams:S.exams,goals:S.goals,badges:S.badges,mem:S.mem}},null,2));
+  $("#psUp").onclick=async()=>{
+    const c=cloudCfg();
+    if(!c.pat){ toast("请先在上方「账号登录」填写 GitHub PAT 再上传"); return; }
+    const r=S.settings.repo||{};
+    if(!r.user||!r.repo){ toast("请先在下方填写 GitHub 用户名与仓库名"); return; }
+    const br=r.branch||"main", path="progress.json";
+    try{
+      let sha=null;
+      try{ const gr=await ghFetch(c,"https://api.github.com/repos/"+r.user+"/"+r.repo+"/contents/"+path+"?ref="+br); if(gr.ok){ const g=await gr.json(); if(g&&g.sha) sha=g.sha; } }catch(e){}
+      const content=JSON.stringify({type:"wtt-progress",version:BANK_VERSION,exported:new Date().toISOString(),progress:{records:S.records,srs:S.srs,wrong:S.wrong,fav:S.fav,mastered:S.mastered,daily:S.daily,exams:S.exams,goals:S.goals,badges:S.badges,mem:S.mem}},null,2);
+      const pr=await ghFetch(c,"https://api.github.com/repos/"+r.user+"/"+r.repo+"/contents/"+path,{method:"PUT",body:JSON.stringify({message:"更新学习进度 "+todayKey(), content:btoa(unescape(encodeURIComponent(content))), sha})});
+      const d=await pr.json();
+      if(!pr.ok) throw new Error((d&&d.message)||("HTTP "+pr.status));
+      toast("✅ 进度已上传 GitHub："+r.user+"/"+r.repo);
+    }catch(e){
+      const msg=String(e.message||e);
+      if(msg.indexOf("401")>=0||msg.indexOf("Bad credentials")>=0) toast("✗ 令牌无效或已过期，请在上方重新填写 PAT");
+      else if(msg.indexOf("404")>=0) toast("✗ 仓库不存在，请检查用户名/仓库名/分支");
+      else toast("✗ 上传失败："+msg);
+    }
+  };
   $("#syNow").onclick=async()=>{ $("#syNow").textContent="同步中…"; const res=await syncBank(true);
     toast(res.ok?`✓ 同步成功：${res.version} · ${res.n} 题 · 来源 ${res.source}`:`✗ 同步失败：${res.msg}`);
     renderCloud(); };
