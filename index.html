@@ -185,7 +185,7 @@ label.ck{display:flex;gap:8px;align-items:center;font-size:14px;cursor:pointer}
 <div id="toast"></div>
 <script>
 /* ================= 题库（内置，支持导入更新包） ================= */
-const BANK_VERSION = "v1.15.0（2026-12-02）";
+const BANK_VERSION = "v1.16.0（2026-12-02）";
 const QUESTIONS = [
 
 /* —— 省情（AH001-066 基础+精选；AH067-116 省情扩容 v1.5：2025数据/十四五收官/三条高铁/十五五/党代会） —— */
@@ -1867,7 +1867,7 @@ async function cloudPull(){
     merged.cloud.enabled=true; merged.cloud.pat=pat; merged.cloud.gid=gist.id; merged.cloud.remoteAt=Date.now(); merged.cloud.remoteMsg="已从云端恢复";
     merged.settings=Object.assign(defaultState().settings, merged.settings||{});
     merged.settings.repo=Object.assign(defaultState().settings.repo, merged.settings.repo||{});
-    S=merged; S.updated=Date.now(); S.cloud.pending=false; persistLocal(); sanitizeWrongFav();
+    S=merged; S.updated=Date.now(); S.cloud.pending=false; persistLocal(); invalidateQCache(); sanitizeWrongFav();
     return {ok:true,msg:"已从云端恢复学习进度"};
   }catch(e){ const c2=cloudCfg(); if(!c2.pending){ c2.pending=true; persistLocal(); } return {ok:false,offline:true,msg:"离线，稍后自动同步"}; }
 }
@@ -1952,11 +1952,16 @@ async function syncProgress(manual){
   }
   return {ok:false,msg:"所有云端源均不可达"};
 }
+let _aqList=null, _aqMap=null;
+function invalidateQCache(){ _aqList=null; _aqMap=null; }
 const allQuestions = () => {
+  if(_aqList) return _aqList;
   const over = {}; S.custom.forEach(q=>over[q.id]=q);
-  return QUESTIONS.map(q=>over[q.id]||q).concat(S.custom.filter(q=>!QUESTIONS.some(b=>b.id===q.id)));
-};
-const byId = id => allQuestions().find(q=>q.id===id);
+  _aqList = QUESTIONS.map(q=>over[q.id]||q).concat(S.custom.filter(q=>!QUESTIONS.some(b=>b.id===q.id)));
+  _aqMap = new Map(_aqList.map(q=>[q.id,q]));
+  return _aqList;
+}
+const byId = id => { allQuestions(); return _aqMap.get(id)||null; };
 /* 错题/收藏失效记录自愈：题库更新后遗留的“幽灵id”会让错题本列表显示为空、而首页统计仍计数（口径不一致）。
    加载时与进入错题本/收藏页时统一清理，使两处始终同源。 */
 function sanitizeWrongFav(){
@@ -1972,6 +1977,7 @@ function sanitizeWrongFav(){
   }
   return n;
 }
+invalidateQCache();
 sanitizeWrongFav();
 const todayKey = () => { const d=new Date(); return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0"); };
 function markDaily(right){ const k=todayKey(); if(!S.daily[k]) S.daily[k]={n:0,r:0}; S.daily[k].n++; if(right) S.daily[k].r++; }
@@ -2862,7 +2868,7 @@ function renderBank(){
       if(!w.length) return toast("暂无错题");
       download("吾日三省-错题集-"+todayKey()+".json", JSON.stringify({type:"wtt-pack", version:BANK_VERSION, note:"错题集导出", questions:w},null,2)); };
     $("#resetProg").onclick=()=>confirmBox("重置学习进度？","清空答题统计、错题本、收藏、打卡与测验记录；题库（含导入题）保留。",()=>{
-      const keep={custom:S.custom}; S=Object.assign(defaultState(),keep); save(); toast("进度已重置"); go("bank"); });
+      const keep={custom:S.custom}; S=Object.assign(defaultState(),keep); invalidateQCache(); save(); toast("进度已重置"); go("bank"); });
     $("#resetAll").onclick=()=>confirmBox("恢复出厂？","清空一切本地数据（含导入的题目），恢复到初始题库。此操作不可撤销。",()=>{
       localStorage.removeItem(LS_KEY); S=defaultState(); toast("已恢复出厂"); go("home"); });
   }
@@ -2914,6 +2920,7 @@ function mergePack(list){
     else { cur.set(q.id,q); add++; }
   });
   S.custom=[...cur.values()];
+  invalidateQCache();
   save();
   return {add,upd,bad};
 }
