@@ -185,7 +185,7 @@ label.ck{display:flex;gap:8px;align-items:center;font-size:14px;cursor:pointer}
 <div id="toast"></div>
 <script>
 /* ================= 题库（内置，支持导入更新包） ================= */
-const BANK_VERSION = "v1.17.0（2026-12-02）";
+const BANK_VERSION = "v1.18.0（2026-12-02）";
 const QUESTIONS = [
 
 /* —— 省情（AH001-066 基础+精选；AH067-116 省情扩容 v1.5：2025数据/十四五收官/三条高铁/十五五/党代会） —— */
@@ -2232,7 +2232,8 @@ function renderPracticeSession(){
     <div class="qfoot">
       ${answered? `<button class="btn" id="pNext">下一题 →</button>` : `<span class="muted">点击选项作答（可按 1-4 / A-D 键）</span>`}
       <button class="btn ghost" id="pSheet">${S.settings.sheetOpen?"收起答题卡":"📋 答题卡"}</button>
-      <button class="btn ghost" id="pMst" title="已掌握的题不再进入复习与新学队列">${S.mastered.includes(q.id)?"⚡ 已掌握（点击取消）":"⚡ 标记已掌握"}</button>
+      <button class="btn ghost" id="pMst" title="已掌握：低频巩固（每30天回来一次），答错降级">${S.mastered.includes(q.id)?"⚡ 已掌握·低频巩固（点击取消）":"⚡ 标记已掌握"}</button>
+      ${ses.mode==="review"?`<button class="btn ghost" id="pDefer" title="推迟到明天，本轮不再出现">⏭ 明天再说</button>`:""}
       <button class="btn ghost" id="pQuit">结束练习</button>
     </div>
   </div>
@@ -2248,6 +2249,7 @@ function renderPracticeSession(){
     }).join("")}</div>
   </div>`:""}`;
   app.querySelectorAll(".opt").forEach(b=>b.onclick=()=>answerPractice(+b.dataset.i));
+  const nd=$("#pDefer"); if(nd) nd.onclick=()=>{ ratePending(); const dq=String(ses.qids[ses.idx]).split("#")[0]; deferToday(dq); ses.qids=ses.qids.filter((k,i)=>i!==ses.idx); toast("⏭ 已推迟到明天"); save(); renderPracticeSession(); };
   const nb=$("#pNext"); if(nb) nb.onclick=()=>{ ratePending(); ses.idx++; save(); renderPracticeSession(); };
   app.querySelectorAll(".rb").forEach(b=>b.onclick=()=>applyRating(b.dataset.r));
   app.querySelectorAll(".rb[data-w]").forEach(b=>b.onclick=()=>applyWrongRating(b.dataset.w));
@@ -2267,6 +2269,7 @@ function answerPractice(i){
   // 答错：暂缓打分，等待自评「手滑失误/完全没记住」（不评则默认完全没记住，见 ratePending）
   if(!right){ ses.pendingWrong = ses.pendingWrong||{}; ses.pendingWrong[key]=true; }
   // 答对：暂缓打分，等待记忆自评（不评则按默认「记得牢」，见 ratePending）
+  postGradeMastered(q.id, right);
   save(); renderPracticeSession();
 }
 function applyRating(rating){ // 墨墨式记忆自评：答对后选一档，决定下次复习间隔
@@ -2279,6 +2282,7 @@ function applyRating(rating){ // 墨墨式记忆自评：答对后选一档，�
   if(ses.rated[key]) return;
   ses.rated[key]=rating;
   gradeSRS(q.id, true, rating);
+  postGradeMastered(q.id, true);
   save(); renderPracticeSession();
 }
 function applyWrongRating(kind){ // 答错自评：slip=手滑失误（轻惩罚）/ 其他=完全没记住（重新学习）
@@ -2302,15 +2306,16 @@ function ratePending(){ // 兜底：跳题/下一题/结束时未自评——答
   ses.rated = ses.rated || {};
   ses.pendingWrong = ses.pendingWrong || {};
   if(chosen===q.a){
-    if(!ses.rated[key]){ ses.rated[key]="good"; gradeSRS(q.id, true, "good"); save(); }
+    if(!ses.rated[key]){ ses.rated[key]="good"; gradeSRS(q.id, true, "good"); postGradeMastered(q.id, true); save(); }
   } else if(ses.pendingWrong[key]){
     delete ses.pendingWrong[key];
     gradeSRS(q.id, false, "none");
+    postGradeMastered(q.id, false);
     if(ses.mode==="review"){ ses.requeue=(ses.requeue||0)+1; ses.qids.push(q.id+"#r"+ses.requeue); }
     save();
   }
 }
-function toggleMastered(qid){ // ⚡斩：标记已掌握的题不再进入复习与新学（只动列表，不改SRS记录——取消后按原间隔恢复复习）
+function toggleMastered(qid){ // ⚡已掌握：低频巩固（每30天自动回来一次，答对续30天、答错降级回学习队列）
   const i=S.mastered.indexOf(qid);
   if(i>=0){
     S.mastered.splice(i,1);
@@ -2318,9 +2323,22 @@ function toggleMastered(qid){ // ⚡斩：标记已掌握的题不再进入复�
   } else {
     S.mastered.push(qid);
     const wi=S.wrong.indexOf(qid); if(wi>=0) S.wrong.splice(wi,1); // 掌握的错题不再是待攻克
-    toast("已标记掌握：不再进入复习与新学（可在题库浏览查看）");
+    if(!S.srs[qid]) S.srs[qid]={iv:30,ef:2.35,n:0,due:Date.now()+30*DAY,last:"r",ts:Date.now()};
+    else { S.srs[qid].iv=30; S.srs[qid].due=Date.now()+30*DAY; }
+    toast("已标记掌握：低频巩固（每30天回来一次），答错会自动降级");
   }
   save(); unlockBadges();
+}
+function postGradeMastered(qid, right){ // 打分后处理已掌握题：答对续30天巩固；答错降级回学习队列
+  if(!S.mastered.includes(qid)) return;
+  if(right){ const r=S.srs[qid]; if(r){ r.iv=30; r.due=Date.now()+30*DAY; S.srs[qid]=r; } }
+  else { S.mastered=S.mastered.filter(x=>x!==qid); }
+}
+function deferToday(qid){ // ⏭ 明天再说：推迟到明天，本轮不再出现
+  const r=S.srs[qid]||{iv:0,ef:2.35,n:0,due:0,last:"",ts:0};
+  r.due=Date.now()+DAY; r.last=r.last||"r"; r.ts=Date.now();
+  if(!S.srs[qid]) r.n=0;
+  S.srs[qid]=r;
 }
 /* ================= 墨墨式记忆调度（间隔重复） ================= */
 const DAY = 86400000;
@@ -2367,7 +2385,11 @@ function gradeSRS(qid, right, rating){
 }
 function dueList(){
   const now=Date.now();
-  return Object.keys(S.srs).filter(id=>S.srs[id].due<=now && byId(id) && !S.mastered.includes(id)).sort((a,b)=>S.srs[a].due-S.srs[b].due);
+  const active = id => S.srs[id] && S.srs[id].due<=now && byId(id);
+  const ids = new Set(Object.keys(S.srs).filter(active));
+  // 已掌握题低频巩固：到期即纳入（每30天一次），答对续30天、答错降级回学习队列
+  S.mastered.forEach(id=>{ if(active(id) && !ids.has(id)) ids.add(id); });
+  return [...ids].sort((a,b)=>S.srs[a].due-S.srs[b].due);
 }
 function srsCounts(){
   const mIds=new Set(S.mastered);
@@ -2381,13 +2403,24 @@ function srsCounts(){
 }
 function reviewForecast(){
   const now=Date.now(); const b=[["今日",0],["明天",0],["3天内",0],["7天内",0],["15天内",0],["更远",0]];
-  Object.entries(S.srs).forEach(([id,r])=>{ if(S.mastered.includes(id)) return; const d=(r.due-now)/DAY;
+  Object.entries(S.srs).forEach(([id,r])=>{ const d=(r.due-now)/DAY;
     if(d<=0) b[0][1]++; else if(d<=1) b[1][1]++; else if(d<=3) b[2][1]++; else if(d<=7) b[3][1]++; else if(d<=15) b[4][1]++; else b[5][1]++; });
   return b;
 }
 function startReview(newQuota){
   const due = dueList();
-  const fresh = shuffle(allQuestions().filter(q=>!S.srs[q.id]&&!S.mastered.includes(q.id))).slice(0,newQuota).map(q=>q.id);
+  // 新学均匀分布：按模块轮转取题（每模块轮流出题），避免扎堆同模块
+  const freshPool = allQuestions().filter(q=>!S.srs[q.id]&&!S.mastered.includes(q.id));
+  const byCat = {};
+  freshPool.forEach(q=>{ (byCat[q.c]=byCat[q.c]||[]).push(q); });
+  const cats = Object.keys(byCat);
+  const fresh = [];
+  for(let round=0; fresh.length<newQuota && cats.length; round++){
+    for(let ci=0; ci<cats.length && fresh.length<newQuota; ci++){
+      const arr=byCat[cats[ci]];
+      if(arr.length) fresh.push(arr.shift().id);
+    }
+  }
   // 交织排列：到期复习与新学交替，提升记忆效果
   const qids=[]; const a=due.slice(), b=fresh.slice();
   while(a.length||b.length){ if(a.length) qids.push(a.shift()); if(b.length) qids.push(b.shift()); }
@@ -2409,11 +2442,12 @@ function renderReview(){
   </div>
   <div class="card">
     <b>🧠 开始今日记忆任务</b>
-    <p class="muted" style="margin:8px 0 12px">将为你安排 <b style="color:var(--brand)">${c.due} 道到期复习</b> + 新学额度内的题目（复习与新学交替出现）。答对后可自评：🙂 有点模糊（间隔减半）／😀 记得牢（默认 1→3→7→更久）／🚀 早已掌握（直接30天+）；答错后可自评：😅 手滑失误（进度保留、间隔减半、10分钟后重现）／❌ 完全没记住（清零重学，不评默认此项），答错的题都会在本轮稍后重现。7 天以上的长间隔会自动加 ±5% 抖动，把到期日错开、避免堆积。觉得太简单的题可点「⚡ 标记已掌握」，不再进入复习与新学。</p>
+    <p class="muted" style="margin:8px 0 12px">将为你安排 <b style="color:var(--brand)">${c.due} 道到期复习</b> + 新学额度内的题目（新学按模块轮流取题、均匀铺开，复习与新学交替出现）。答对后可自评：🙂 有点模糊（间隔减半）／😀 记得牢（默认 1→3→7→更久）／🚀 早已掌握（直接30天+）；答错后可自评：😅 手滑失误（进度保留、间隔减半、10分钟后重现）／❌ 完全没记住（清零重学，不评默认此项），答错的题都会在本轮稍后重现。7 天以上的长间隔会自动加 ±5% 抖动，把到期日错开、避免堆积。觉得太简单的题可点「⚡ 标记已掌握」——之后每 30 天低频巩固一次，答错会自动降级；不想明天再见的题点「⏭ 明天再说」推迟。</p>
     <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
       <span class="muted">新学额度</span>
       <select id="rvNew" style="width:auto"><option value="5">5 题</option><option value="10">10 题</option><option value="15" selected>15 题</option><option value="20">20 题</option><option value="30">30 题</option></select>
       <button class="btn" id="rvGo">开始今日学习</button>
+      <button class="btn ghost" id="rvMst">温习已掌握（5题）</button>
     </div>
   </div>
   <div class="card"><b>未来复习负荷</b><div class="bars" style="margin-top:12px">
@@ -2423,6 +2457,7 @@ function renderReview(){
     <p class="muted" style="margin:10px 0 0">本模式参考"墨墨背单词"的记忆理念：每道题有独立的记忆强度（间隔天数与难度系数），答对逐步拉长复习间隔、答错立即缩短并当天重现；间隔达到 30 天以上视为"已掌握"。普通"练习/测验"模式中作答的题同样会纳入记忆调度。</p>
   </div>`;
   $("#rvGo").onclick=()=>startReview(+$("#rvNew").value);
+  $("#rvMst").onclick=()=>{ const pool=shuffle(S.mastered.filter(id=>byId(id))); if(!pool.length) return toast("暂无已掌握的题目"); const qids=pool.slice(0,5); S.session={kind:"practice", mode:"review", qids, idx:0, answers:{}, label:"温习已掌握 · 巩固5题", start:Date.now(), requeue:0}; save(); go("practicing"); };
 }
 function renderPracticeDone(){
   const ses=S.session;
