@@ -189,7 +189,7 @@ label.ck{display:flex;gap:8px;align-items:center;font-size:14px;cursor:pointer}
 <div id="toast"></div>
 <script>
 /* ================= 题库（内置，支持导入更新包） ================= */
-const BANK_VERSION = "v1.19.1（2026-12-03）";
+const BANK_VERSION = "v1.21.0（2026-12-04）";
 const QUESTIONS = [
  {
   "id": "AH001",
@@ -32848,7 +32848,12 @@ S.mem = Object.assign({rr:0,rw:0}, S.mem||{});
 /* v1.6.1 一次性迁移：历史版本默认开启“练对自动移出错题本”，导致今日学习重推答对后错题转瞬即逝、
    完成页显示有错题而错题本为空。此处翻转默认并留标记，用户手动再开则尊重其选择。 */
 if(S.settings.autoRemoveWrong===true && !S.settings._arwMigrated){ S.settings.autoRemoveWrong=false; S.settings._arwMigrated=true; save(); }
-function persistLocal(){ try{ localStorage.setItem(LS_KEY, JSON.stringify(S)); }catch(e){ toast("保存失败：浏览器存储不可用"); } }
+let _persistTimer=null;
+function persistLocal(){ /* 去抖动：300ms 内多次 save 合并为一次写盘（快速滑动/连续跳题场景） */
+  clearTimeout(_persistTimer);
+  _persistTimer=setTimeout(()=>{ try{ localStorage.setItem(LS_KEY, JSON.stringify(S)); }catch(e){ toast("保存失败：浏览器存储不可用"); } },300);
+}
+window.addEventListener("beforeunload",()=>{ try{ if(_persistTimer){ clearTimeout(_persistTimer); localStorage.setItem(LS_KEY, JSON.stringify(S)); } }catch(e){} });
 function save(){ S.updated=Date.now(); persistLocal(); scheduleSync(); }
 
 /* ================= 账号登录 · 学习进度云同步（GitHub Gist 存档） ================= */
@@ -33109,6 +33114,7 @@ function renderNav(){
   $("#foot").innerHTML = `吾日三省 · 内置题库 ${BANK_VERSION} · 学习数据仅存于本机浏览器 · 可在「题库」页导入更新包`;
 }
 function go(name, params){
+  if(S.session && S.session.kind==="exam" && S.session._iv && name!=="examining"){ clearInterval(S.session._iv); S.session._iv=null; }
   cur = {name, params:params||{}};
   window.scrollTo(0,0);
   const R = {home:renderHome, review:renderReview, practice:renderPracticeEntry, exam:renderExamSetup, wrong:renderWrong, fav:renderFav, stats:renderStats, bank:renderBank, cloud:renderCloud,
@@ -33138,7 +33144,7 @@ function renderHome(){
   else{ qs.forEach(q=>{ const rec=S.records[q.id]; if(rec){ doneN++; rN+=rec.r; wN+=rec.w; } }); _statsCache={tot,doneN,rN,wN,updated:S.updated}; }
   const acc = (rN+wN)? Math.round(rN/(rN+wN)*100) : 0;
   const dueN = dueList().length;
-  const masterN = srsCounts().mastered; // 含⚡标记掌握的题
+  const masterN = srsCountsCached().mastered; // 含⚡标记掌握的题
   app.innerHTML = `
   <div class="hero">
     <h1>吾日三省 · 常识高频刷题</h1>
@@ -33278,7 +33284,7 @@ function renderPracticeSession(){
     </div>
     ${answered?`<div class="expl"><b>${right?"✓ 回答正确":"✗ 回答错误，正确答案 "+optLetter(q.a)}</b><br>${esc(q.e||"（暂无解析）")}${srsRec?`<br><span style="color:var(--brand2)">🧠 下次复习：${nextDue}（间隔 ${srsRec.iv>0?srsRec.iv+" 天":"0 天 · 立即到期"}）${!right&&ses.mode==="review"?"· 本题稍后将在本轮重现":""}</span>`:""}${right&&!rated?`<div class="ratebar"><span class="muted" style="font-size:12.5px">🧠 记忆自评（决定下次复习间隔）：</span><button class="rb fuzzy" data-r="fuzzy">🙂 有点模糊</button><button class="rb good" data-r="good">😀 记得牢</button><button class="rb easy" data-r="easy">🚀 早已掌握</button></div>`:""}${wrongPending?`<div class="ratebar"><span class="muted" style="font-size:12.5px">🧠 这题为什么错？（影响复习安排）：</span><button class="rb fuzzy" data-w="slip">😅 手滑了，其实记得</button><button class="rb" data-w="none" style="color:var(--bad);border-color:var(--bad)">❌ 完全没记住</button><span class="muted" style="font-size:12px">不评默认「完全没记住」</span></div>`:""}</div>`:""}
     <div class="qfoot">
-      ${answered? `<button class="btn ghost" id="pPrev">← 上一题</button><button class="btn" id="pNext">下一题 →</button>` : `<span class="muted">点击选项作答（可按 1-4 / A-D 键）→ 左右滑动切题</span>`}
+      ${answered? `<button class="btn" id="pNext">← 上一题</button><button class="btn ghost" id="pPrev">下一题 →</button>` : `<span class="muted">点击选项作答（可按 1-4 / A-D 键）→ 左右滑动切题</span>`}
       <button class="btn ghost" id="pSheet">${S.settings.sheetOpen?"收起答题卡":"📋 答题卡"}</button>
       <button class="btn ghost" id="pMst" title="已掌握：低频巩固（每30天回来一次），答错降级">${S.mastered.includes(q.id)?"⚡ 已掌握·低频巩固（点击取消）":"⚡ 标记已掌握"}</button>
       ${ses.mode==="review"?`<button class="btn ghost" id="pDefer" title="推迟到明天，本轮不再出现">⏭ 明天再说</button>`:""}
@@ -33306,7 +33312,7 @@ function renderPracticeSession(){
         if(dx<0 && ses.idx<ses.qids.length-1){ ratePending(); ses.idx++; renderPracticeSession(); }
         else if(dx>0 && ses.idx>0){ ses.idx--; renderPracticeSession(); }
       } },{passive:true}); }
-  const nd=$("#pDefer"); if(nd) nd.onclick=()=>{ ratePending(); const dq=String(ses.qids[ses.idx]).split("#")[0]; deferToday(dq); ses.qids=ses.qids.filter((k,i)=>i!==ses.idx); toast("⏭ 已推迟到明天"); save(); renderPracticeSession(); };
+  const nd=$("#pDefer"); if(nd) nd.onclick=()=>{ ratePending(); const dq=String(ses.qids[ses.idx]).split("#")[0]; deferToday(dq); ses.qids=ses.qids.filter((k,i)=>i!==ses.idx); toast("⏭ 已跳过（保持原记忆进度）"); save(); renderPracticeSession(); };
   const nb=$("#pNext"); if(nb) nb.onclick=()=>{ ratePending(); ses.idx++; save(); renderPracticeSession(); };
   app.querySelectorAll(".rb").forEach(b=>b.onclick=()=>applyRating(b.dataset.r));
   app.querySelectorAll(".rb[data-w]").forEach(b=>b.onclick=()=>applyWrongRating(b.dataset.w));
@@ -33328,6 +33334,7 @@ function answerPractice(i){
   if(!right){ ses.pendingWrong = ses.pendingWrong||{}; ses.pendingWrong[key]=true; }
   // 答对：暂缓打分，等待记忆自评（不评则按默认「记得牢」，见 ratePending）
   if(right && ses.mode==="wrongloop" && S.wrong.includes(q.id)){ S.wrong=S.wrong.filter(x=>x!==q.id); toast("✓ 答对，该错题已攻克移出"); }
+  if(!right && ses.mode==="wrongloop"){ ses.requeue=(ses.requeue||0)+1; ses.qids.push(q.id+"#r"+ses.requeue); } // 重做模式答错也本轮重现，与今日学习统一
   postGradeMastered(q.id, right);
   save(); renderPracticeSession();
 }
@@ -33353,7 +33360,7 @@ function applyWrongRating(kind){ // 答错自评：slip=手滑失误（轻惩罚
   if(!(ses.pendingWrong||{})[key]) return;
   delete ses.pendingWrong[key];
   gradeSRS(q.id, false, kind);
-  if(ses.mode==="review"){ ses.requeue=(ses.requeue||0)+1; ses.qids.push(q.id+"#r"+ses.requeue); } // 稍后本轮重现
+  if(ses.mode==="review"||ses.mode==="wrongloop"){ ses.requeue=(ses.requeue||0)+1; ses.qids.push(q.id+"#r"+ses.requeue); } // 稍后本轮重现
   save(); renderPracticeSession();
 }
 function ratePending(){ // 兜底：跳题/下一题/结束时未自评——答对按「记得牢」，答错按「完全没记住」
@@ -33370,7 +33377,7 @@ function ratePending(){ // 兜底：跳题/下一题/结束时未自评——答
     delete ses.pendingWrong[key];
     gradeSRS(q.id, false, "none");
     postGradeMastered(q.id, false);
-    if(ses.mode==="review"){ ses.requeue=(ses.requeue||0)+1; ses.qids.push(q.id+"#r"+ses.requeue); }
+    if(ses.mode==="review"||ses.mode==="wrongloop"){ ses.requeue=(ses.requeue||0)+1; ses.qids.push(q.id+"#r"+ses.requeue); }
     save();
   }
 }
@@ -33393,13 +33400,7 @@ function postGradeMastered(qid, right){ // 打分后处理已掌握题：答对�
   if(right){ const r=S.srs[qid]; if(r){ r.iv=30; r.due=Date.now()+30*DAY; S.srs[qid]=r; } }
   else { S.mastered=S.mastered.filter(x=>x!==qid); }
 }
-function deferToday(qid){ // ⏭ 明天再说：推迟到明天，本轮不再出现
-  const r=S.srs[qid]||{iv:0,ef:2.35,n:0,due:0,last:"",ts:0};
-  r.due=Date.now()+DAY; r.last=r.last||"r"; r.ts=Date.now();
-  if(!S.srs[qid]) r.n=0;
-  S.srs[qid]=r;
-}
-/* ================= 墨墨式记忆调度（间隔重复） ================= */
+function deferToday(qid){ /* 跳过本题：保留自然 SRS 状态，不自动排明天 */ }/* ================= 墨墨式记忆调度（间隔重复） ================= */
 const DAY = 86400000;
 function fmtDue(ts){
   if(ts<=Date.now()) return "已到期";
@@ -33425,7 +33426,7 @@ function gradeSRS(qid, right, rating){
     r.ef = rating==="easy" ? Math.min(2.8, r.ef+0.06)
           : rating==="fuzzy" ? Math.max(1.7, r.ef-0.05)
           : Math.min(2.8, Math.max(1.7, r.ef+0.04));
-    if(r.iv>=7) r.iv=Math.max(1, Math.round(r.iv*(1+(Math.random()*0.1-0.05)))); // ±5%抖动：长间隔错开到期日，避免同天堆积
+    if(r.iv>=7){ const h=Math.abs([...String(qid+":"+r.ts)].reduce((a,c)=>a*31+c.charCodeAt(0),0))%1000; r.iv=Math.max(1, Math.round(r.iv*(1+(h/1000*0.1-0.05)))); } // ±5%抖动：长间隔错开到期日，避免同天堆积
   } else if(rating==="slip"){ // 😅 手滑失误：进度不完全清零，间隔减半、10分钟后重现
     r.n=Math.max(0, r.n-1);
     r.ef=Math.max(1.7, r.ef-0.06);
@@ -33442,22 +33443,24 @@ function gradeSRS(qid, right, rating){
   S.srs[qid]=r;
   return r;
 }
+_dueCache=null;
 function dueList(){
+  if(_dueCache && _dueCache.updated===S.updated) return _dueCache.v;
   const now=Date.now();
   const active = id => S.srs[id] && S.srs[id].due<=now && byId(id);
   const ids = new Set(Object.keys(S.srs).filter(active));
-  // 已掌握题低频巩固：到期即纳入（每30天一次），答对续30天、答错降级回学习队列
   S.mastered.forEach(id=>{ if(active(id) && !ids.has(id)) ids.add(id); });
-  return [...ids].sort((a,b)=>S.srs[a].due-S.srs[b].due);
+  const v=[...ids].sort((a,b)=>S.srs[a].due-S.srs[b].due);
+  _dueCache={v, updated:S.updated}; return v;
 }
 function srsCounts(){
-  const mIds=new Set(S.mastered);
   const entries=Object.entries(S.srs);
+  const masteredInSrs = entries.filter(([id,r])=>r.iv>=30).length; // toggleMastered 已保证斩题必有 iv=30 记录，单一源
   return {
-    mastered: entries.filter(([id,r])=>r.iv>=30).length + S.mastered.filter(id=>!S.srs[id]||S.srs[id].iv<30).length,
-    learning: entries.filter(([id,r])=>r.iv>0&&r.iv<30&&!mIds.has(id)).length,
+    mastered: masteredInSrs,
+    learning: entries.filter(([id,r])=>r.iv>0&&r.iv<30).length,
     due: dueList().length,
-    fresh: allQuestions().filter(q=>!S.srs[q.id]&&!mIds.has(q.id)).length
+    fresh: allQuestions().filter(q=>!S.srs[q.id]).length
   };
 }
 function reviewForecast(){
@@ -33487,8 +33490,17 @@ function startReview(newQuota){
   S.session={kind:"practice", mode:"review", qids, idx:0, answers:{}, label:"今日学习 · 复习"+due.length+" · 新学"+fresh.length, start:Date.now(), requeue:0};
   save(); go("practicing");
 }
+let _srsCountsCache=null, _forecastCache=null;
+function srsCountsCached(){
+  if(_srsCountsCache && _srsCountsCache.updated===S.updated) return _srsCountsCache.v;
+  _srsCountsCache={v:srsCounts(), updated:S.updated}; return _srsCountsCache.v;
+}
+function reviewForecastCached(){
+  if(_forecastCache && _forecastCache.updated===S.updated) return _forecastCache.v;
+  _forecastCache={v:reviewForecast(), updated:S.updated}; return _forecastCache.v;
+}
 function renderReview(){
-  const c=srsCounts(); const fc=reviewForecast();
+  const c=srsCountsCached(); const fc=reviewForecastCached();
   const done=(S.daily[todayKey()]||{}).n||0;
   app.innerHTML=`
   <h2 class="vt">今日学习<small>墨墨式间隔重复 · 到期复习 + 新学</small></h2>
@@ -33705,8 +33717,8 @@ function renderExamSession(){
     const tick=()=>{ const r=Math.max(0,ses.deadline-Date.now());
       t.textContent="⏱ "+String(Math.floor(r/60000)).padStart(2,"0")+":"+String(Math.floor(r%60000/1000)).padStart(2,"0");
       t.className="timer "+(r>60000?"calm":"");
-      if(r<=0){ clearInterval(iv); submitExam(true); } };
-    const iv=setInterval(tick,500); tick();
+      if(r<=0){ clearInterval(ses._iv); submitExam(true); } };
+    ses._iv=setInterval(tick,500); tick();
   }
 }
 function trySubmit(total){
@@ -33716,11 +33728,12 @@ function trySubmit(total){
 }
 function submitExam(auto){
   const ses=S.session; if(!ses||ses.kind!=="exam") return go("home");
+  if(ses.finishedAt) return;
   const qs=ses.qids.map(byId).filter(Boolean);
   let right=0;
   const detail=qs.map(q=>{ const a=ses.answers[q.id]; const ok=a===q.a; if(ok)right++;
     return {id:q.id, chosen:a, ok}; });
-  qs.forEach(q=>{ const a=ses.answers[q.id]; if(a!==undefined){ recordAnswer(q, a===q.a); gradeSRS(q.id, a===q.a, "good"); } }); // 测验无自评交互，按默认「记得牢」纳入记忆调度
+  qs.forEach(q=>{ const a=ses.answers[q.id]; if(a!==undefined){ recordAnswer(q, a===q.a); gradeSRS(q.id, a===q.a, a===q.a?"good":"none"); } }); // 测验无自评交互，按默认「记得牢」纳入记忆调度
   const total=qs.length, acc=total?Math.round(right/total*100):0;
   ses.result={right,total,acc,detail,auto}; ses.finishedAt=Date.now();
   S.exams.push({date:new Date().toLocaleString("zh-CN",{hour12:false}), label:ses.label, right, total, acc});
@@ -33802,6 +33815,15 @@ function renderWrong(){
 function renderFav(){ sanitizeWrongFav(); listQ(S.fav,"暂无收藏。练习时点击右上角 ☆ 即可收藏好题。"); }
 
 /* ================= 统计 ================= */
+function stageDistHTML(){
+  const st=[["未接触",srsCountsCached().fresh],["1-3天",0],["4-7天",0],["8-29天",0],["30天+已掌握",srsCountsCached().mastered]];
+  const v=Object.values(S.srs||{});
+  st[1][1]=v.filter(r=>r.iv>0&&r.iv<=3).length;
+  st[2][1]=v.filter(r=>r.iv>3&&r.iv<=7).length;
+  st[3][1]=v.filter(r=>r.iv>7&&r.iv<30).length;
+  return st.map(([label,n])=>`<div class="brow"><span>${label}</span><div class="track"><i style="width:${Math.min(100,n*12)}%;background:linear-gradient(90deg,var(--brand2),var(--brand))"></i></div><span>${n} 题</span></div>`).join("");
+}
+
 function renderStats(){
   const qs=allQuestions();
   let rN=0,wN=0; Object.values(S.records).forEach(x=>{rN+=x.r;wN+=x.w;});
@@ -33830,7 +33852,7 @@ function renderStats(){
     </div>
   </div>
   <div class="card"><b>🧠 记忆状态（墨墨式间隔重复）</b>
-    ${(()=>{ const c=srsCounts(); const fc=reviewForecast(); return `
+    ${(()=>{ const c=srsCountsCached(); const fc=reviewForecastCached(); return `
     <div class="statrow" style="margin-top:12px">
       <div class="stat"><b>${c.mastered}</b><span>已掌握(≥30天)</span></div>
       <div class="stat"><b>${c.learning}</b><span>学习中</span></div>
@@ -33846,12 +33868,7 @@ function renderStats(){
     <div class="muted" style="margin-top:8px">浅→深表示当日刷题量：0 · 1-9 · 10-19 · 20-39 · 40+</div>
   </div>
   <div class="card"><b>🧠 记忆阶段分布（墨墨式间隔重复）</b>
-    <div class="bars" style="margin-top:12px">${(()=>{ const st=[["未接触",srsCounts().fresh],["1-3天",0],["4-7天",0],["8-29天",0],["30天+已掌握",srsCounts().mastered]];
-      let v=Object.values(S.srs||{});
-      const b3=v.filter(r=>r.iv>0&&r.iv<=3).length, b47=v.filter(r=>r.iv>3&&r.iv<=7).length, b829=v.filter(r=>r.iv>7&&r.iv<30).length;
-      st[1][1]=b3; st[2][1]=b47; st[3][1]=b829;
-      return st.map(([label,n])=>`<div class="brow"><span>${label}</span><div class="track"><i style="width:${Math.min(100,n*12)}%;background:linear-gradient(90deg,var(--brand2),var(--brand))"></i></div><span>${n} 题</span></div>`).join("")
-    })}</div>
+    <div class="bars" style="margin-top:12px">${stageDistHTML()}</div>
   </div>
   <div class="card"><b>🎯 薄弱考点雷达（判断推理）</b>
     <div style="margin-top:10px">${(()=>{ const tags={};
