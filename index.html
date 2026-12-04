@@ -189,7 +189,7 @@ label.ck{display:flex;gap:8px;align-items:center;font-size:14px;cursor:pointer}
 <div id="toast"></div>
 <script>
 /* ================= 题库（内置，支持导入更新包） ================= */
-const BANK_VERSION = "v1.21.0（2026-12-04）";
+const BANK_VERSION = "v1.21.1（2026-12-04）";
 const QUESTIONS = [
  {
   "id": "AH001",
@@ -33284,10 +33284,11 @@ function renderPracticeSession(){
     </div>
     ${answered?`<div class="expl"><b>${right?"✓ 回答正确":"✗ 回答错误，正确答案 "+optLetter(q.a)}</b><br>${esc(q.e||"（暂无解析）")}${srsRec?`<br><span style="color:var(--brand2)">🧠 下次复习：${nextDue}（间隔 ${srsRec.iv>0?srsRec.iv+" 天":"0 天 · 立即到期"}）${!right&&ses.mode==="review"?"· 本题稍后将在本轮重现":""}</span>`:""}${right&&!rated?`<div class="ratebar"><span class="muted" style="font-size:12.5px">🧠 记忆自评（决定下次复习间隔）：</span><button class="rb fuzzy" data-r="fuzzy">🙂 有点模糊</button><button class="rb good" data-r="good">😀 记得牢</button><button class="rb easy" data-r="easy">🚀 早已掌握</button></div>`:""}${wrongPending?`<div class="ratebar"><span class="muted" style="font-size:12.5px">🧠 这题为什么错？（影响复习安排）：</span><button class="rb fuzzy" data-w="slip">😅 手滑了，其实记得</button><button class="rb" data-w="none" style="color:var(--bad);border-color:var(--bad)">❌ 完全没记住</button><span class="muted" style="font-size:12px">不评默认「完全没记住」</span></div>`:""}</div>`:""}
     <div class="qfoot">
-      ${answered? `<button class="btn" id="pNext">← 上一题</button><button class="btn ghost" id="pPrev">下一题 →</button>` : `<span class="muted">点击选项作答（可按 1-4 / A-D 键）→ 左右滑动切题</span>`}
+      ${answered? `<button class="btn" id="pNext">下一题 →</button>` : `<span class="muted">点击选项作答（可按 1-4 / A-D 键）→ 左右滑动切题</span>`}
       <button class="btn ghost" id="pSheet">${S.settings.sheetOpen?"收起答题卡":"📋 答题卡"}</button>
+      ${answered? `<button class="btn ghost" id="pPrev">← 上一题</button>`:""}
       <button class="btn ghost" id="pMst" title="已掌握：低频巩固（每30天回来一次），答错降级">${S.mastered.includes(q.id)?"⚡ 已掌握·低频巩固（点击取消）":"⚡ 标记已掌握"}</button>
-      ${ses.mode==="review"?`<button class="btn ghost" id="pDefer" title="推迟到明天，本轮不再出现">⏭ 明天再说</button>`:""}
+      ${ses.mode==="review"?`<button class="btn ghost" id="pDefer" title="跳过本题：本轮不再出现，保持原记忆进度">⏭ 跳过本题</button>`:""}
       <button class="btn ghost" id="pQuit">结束练习</button>
     </div>
   </div>
@@ -33513,7 +33514,7 @@ function renderReview(){
   </div>
   <div class="card">
     <b>🧠 开始今日记忆任务</b>
-    <p class="muted" style="margin:8px 0 12px">将为你安排 <b style="color:var(--brand)">${c.due} 道到期复习</b> + 新学额度内的题目（新学按模块轮流取题、均匀铺开，复习与新学交替出现）。答对后可自评：🙂 有点模糊（间隔减半）／😀 记得牢（默认 1→3→7→更久）／🚀 早已掌握（直接30天+）；答错后可自评：😅 手滑失误（进度保留、间隔减半、10分钟后重现）／❌ 完全没记住（清零重学，不评默认此项），答错的题都会在本轮稍后重现。7 天以上的长间隔会自动加 ±5% 抖动，把到期日错开、避免堆积。觉得太简单的题可点「⚡ 标记已掌握」——之后每 30 天低频巩固一次，答错会自动降级；不想明天再见的题点「⏭ 明天再说」推迟。</p>
+    <p class="muted" style="margin:8px 0 12px">将为你安排 <b style="color:var(--brand)">${c.due} 道到期复习</b> + 新学额度内的题目（新学按模块轮流取题、均匀铺开，复习与新学交替出现）。答对后可自评：🙂 有点模糊（间隔减半）／😀 记得牢（默认 1→3→7→更久）／🚀 早已掌握（直接30天+）；答错后可自评：😅 手滑失误（进度保留、间隔减半、10分钟后重现）／❌ 完全没记住（清零重学，不评默认此项），答错的题都会在本轮稍后重现。7 天以上的长间隔会自动加 ±5% 抖动，把到期日错开、避免堆积。觉得太简单的题可点「⚡ 标记已掌握」——之后每 30 天低频巩固一次，答错会自动降级；不想本轮再见到的题点「⏭ 跳过本题」（保持原记忆进度）。</p>
     <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
       <span class="muted">新学额度</span>
       <select id="rvNew" style="width:auto"><option value="5">5 题</option><option value="10">10 题</option><option value="15" selected>15 题</option><option value="20">20 题</option><option value="30">30 题</option></select>
@@ -34321,6 +34322,7 @@ document.addEventListener("keydown",e=>{
     const map={"1":0,"2":1,"3":2,"4":3,"a":0,"b":1,"c":2,"d":3,"A":0,"B":1,"C":2,"D":3};
     if(e.key in map && ses.answers[key]===undefined){ answerPractice(map[e.key]); return; }
     if((e.key==="Enter"||e.key==="ArrowRight")&&ses.answers[key]!==undefined){ ratePending(); ses.idx++; save(); renderPracticeSession(); }
+    else if(e.key==="ArrowLeft"&&ses.answers[key]!==undefined&&ses.idx>0){ ses.idx--; save(); renderPracticeSession(); }
   }
 });
 const themeBtn=$("#themeBtn");
